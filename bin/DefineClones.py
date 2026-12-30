@@ -13,7 +13,7 @@ import re
 import sys
 from argparse import ArgumentParser
 from collections import OrderedDict
-from itertools import chain
+from itertools import chain, product
 from textwrap import dedent
 from time import time
 from Bio.Seq import translate
@@ -114,10 +114,11 @@ def indexByIdentity(index, key, rec, group_fields=None):
 
 def indexByUnion(index, key, rec, group_fields=None):
     """
-    Updates a preclone index with the union of nested keys
+    Updates a preclone index by joining groups that share a V and J pair
 
     Arguments:
-      index : preclone index from groupByGene
+      index : preclone index from groupByGene; a dictionary of
+              {(junction length, group fields): {(V, J): (pairs, records)}}
       key : index key
       rec : Receptor to add to the index
       group_fields : additional annotation fields to use to group preclones;
@@ -126,52 +127,21 @@ def indexByUnion(index, key, rec, group_fields=None):
     Returns:
       None : Updates index with new key and records.
     """
-    # List of values for this/new key
-    val = [rec]
-    f_range = list(range(2, 3 + (len(group_fields) if group_fields else 0)))
+    groups = index.setdefault(tuple(key[2:]), {})
+    pairs = set(product(key[0], key[1]))
 
-    # See if field/junction length combination exists in index
-    outer_dict = index
-    for field in f_range:
-        try:
-            outer_dict = outer_dict[key[field]]
-        except KeyError:
-            outer_dict = None
-            break
-    # If field combination exists, look through Js
-    j_matches = []
-    if outer_dict is not None:
-        for j in outer_dict.keys():
-            if not set(key[1]).isdisjoint(set(j)):
-                key[1] = tuple(set(key[1]).union(set(j)))
-                j_matches += [j]
-    # If J overlap exists, look through Vs for each J
-    for j in j_matches:
-        v_matches = []
-        # Collect V matches for this J
-        for v in outer_dict[j].keys():
-            if not set(key[0]).isdisjoint(set(v)):
-                key[0] = tuple(set(key[0]).union(set(v)))
-                v_matches += [v]
-        # If there are V overlaps for this J, pop them out
-        if v_matches:
-            val += list(chain(*(outer_dict[j].pop(v) for v in v_matches)))
-            # If the J dict is now empty, remove it
-            if not outer_dict[j]:
-                outer_dict.pop(j, None)
+    # Find the groups that share a V and J pair with this record
+    matches = list({id(groups[p]): groups[p] for p in pairs if p in groups}.values())
 
-    # Add value(s) into index nested dictionary
-    # OMG Python pointers are the best!
-    # Add field dictionaries into index
-    outer_dict = index
-    for field in f_range:
-        outer_dict.setdefault(key[field], {})
-        outer_dict = outer_dict[key[field]]
-    # Add J, then V into index
-    if key[1] in outer_dict:
-        outer_dict[key[1]].update({key[0]: val})
-    else:
-        outer_dict[key[1]] = {key[0]: val}
+    # Join them into the largest one
+    group = max(matches, key=lambda x: len(x[1])) if matches else (set(), [])
+    for match in matches:
+        if match is not group:
+            pairs.update(match[0])
+            group[1].extend(match[1])
+    group[0].update(pairs)
+    group[1].append(rec)
+    groups.update((p, group) for p in pairs)
 
 
 def groupByGene(db_iter, group_fields=None, v_field=v_attr, j_field=j_attr,
@@ -216,16 +186,18 @@ def groupByGene(db_iter, group_fields=None, v_field=v_attr, j_field=j_attr,
             ann = [rec.getField(k) for k in group_fields]
             return list(chain(vdj, ann))
 
-    # Function to flatten nested dictionary
-    def _flatten_dict(d, parent_key=''):
-        items = []
-        for k, v in d.items():
-            new_key = parent_key + [k] if parent_key else [k]
-            if isinstance(v, dict):
-                items.extend(_flatten_dict(v, new_key).items())
-            else:
-                items.append((new_key, v))
-        flat_dict = {None if None in i[0] else tuple(i[0]): i[1] for i in items}
+    # Function to convert the union index to {(junction length, group fields, J, V): [Receptor]}
+    def _flatten_union(index):
+        flat_dict = {}
+        for fields, groups in index.items():
+            if fields is None:
+                flat_dict[None] = groups
+                continue
+            for pairs, records in {id(x): x for x in groups.values()}.values():
+                v_calls = tuple(sorted(set(v for v, __ in pairs)))
+                j_calls = tuple(sorted(set(j for __, j in pairs)))
+                # Extend, as groups without a common pair can still have the same V and J sets
+                flat_dict.setdefault(fields + (j_calls, v_calls), []).extend(records)
         return flat_dict
 
     if action == 'first':
@@ -255,7 +227,7 @@ def groupByGene(db_iter, group_fields=None, v_field=v_attr, j_field=j_attr,
     printCount(rec_count, step=1000, start_time=start_time, task='Grouping sequences', end=True)
 
     if action == 'set':
-        clone_index = _flatten_dict(clone_index)
+        clone_index = _flatten_union(clone_index)
 
     return clone_index
 

@@ -11,7 +11,7 @@ import sys
 import time
 import unittest
 from copy import deepcopy
-from itertools import chain
+from itertools import chain, permutations
 
 # Presto and changeo imports
 from changeo.Receptor import Receptor
@@ -204,6 +204,31 @@ class Test_DefineClones(unittest.TestCase):
             print('  GROUP>', nest_key, ':', results_dict[nest_key])
         print('')
         self.assertDictEqual(self.set_fields, results_dict)
+
+    # @unittest.skip("-> groupByGene(set) skipped\n")
+    def test_groupByGene_set_pairs(self):
+        def _group(records):
+            results = DefineClones.groupByGene(records, mode='gene', action='set')
+            return sorted([sorted([x.sequence_id for x in v]) for v in results.values()])
+
+        def _records(calls):
+            return [Receptor({'SEQUENCE_ID': k, 'V_CALL': v, 'J_CALL': j,
+                              'JUNCTION': 'A' * 48, 'JUNCTION_LENGTH': 48}) for k, v, j in calls]
+
+        # C has an ambiguous J, but its V differs from A and B, so it does not link them
+        records = _records([('A', 'IGHV3-23*01', 'IGHJ4*02'),
+                            ('B', 'IGHV3-23*01', 'IGHJ5*02'),
+                            ('C', 'IGHV1-2*02', 'IGHJ4*02,IGHJ5*02')])
+        for x in permutations(records):
+            self.assertListEqual([['A'], ['B'], ['C']], _group(x))
+
+        # C shares a V and J pair with both A and B, so it links them
+        records = _records([('A', 'IGHV3-23*01', 'IGHJ4*02'),
+                            ('B', 'IGHV3-23*01', 'IGHJ5*02'),
+                            ('C', 'IGHV3-23*01,IGHV3-23D*01', 'IGHJ4*02,IGHJ5*02'),
+                            ('D', 'IGHV3-23D*01', 'IGHJ6*02')])
+        for x in permutations(records):
+            self.assertListEqual([['A', 'B', 'C'], ['D']], _group(x))
 
 
     # @unittest.skip("-> distanceClones() skipped\n")
